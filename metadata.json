@@ -1,0 +1,8 @@
+{
+  "name": "Remix RootReady Mobile Analyzer",
+  "description": "Mounts your phone to analyze bootloader unlock and rooting options safely.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
