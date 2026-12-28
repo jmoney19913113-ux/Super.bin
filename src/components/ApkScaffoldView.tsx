@@ -106,19 +106,89 @@ object UsbMountManager {
     }
 }`;
 
-type FileTab = 'manifest' | 'inspector' | 'usb';
+const ROOT_ACCESS_KT = `package app.mountmaster.inspector
+
+import android.os.Handler
+import android.os.Looper
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+enum class RootRequestResult {
+    APPROVED,
+    UNAVAILABLE,
+    DENIED_OR_FAILED,
+    TIMED_OUT,
+}
+
+object RootAccess {
+    private val suCandidates = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/su/bin/su",
+        "/vendor/bin/su",
+    )
+
+    fun detectExistingSu(): String? =
+        suCandidates.firstOrNull { path ->
+            File(path).let { it.isFile && it.canExecute() }
+        }
+
+    fun requestApproval(onResult: (RootRequestResult) -> Unit) {
+        Thread {
+            val suPath = detectExistingSu()
+            val result = if (suPath == null) {
+                RootRequestResult.UNAVAILABLE
+            } else {
+                try {
+                    val process = ProcessBuilder(suPath, "-c", "id -u")
+                        .redirectErrorStream(true)
+                        .start()
+                    if (!process.waitFor(60, TimeUnit.SECONDS)) {
+                        process.destroyForcibly()
+                        RootRequestResult.TIMED_OUT
+                    } else {
+                        val output = process.inputStream.bufferedReader().use { it.readText().trim() }
+                        if (process.exitValue() == 0 && output == "0") {
+                            RootRequestResult.APPROVED
+                        } else {
+                            RootRequestResult.DENIED_OR_FAILED
+                        }
+                    }
+                } catch (_: IOException) {
+                    RootRequestResult.DENIED_OR_FAILED
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    RootRequestResult.DENIED_OR_FAILED
+                }
+            }
+            Handler(Looper.getMainLooper()).post { onResult(result) }
+        }.start()
+    }
+}`;
+
+type FileTab = 'manifest' | 'inspector' | 'usb' | 'root';
 
 export function ApkScaffoldView() {
   const [activeFile, setActiveFile] = useState<FileTab>('inspector');
 
   const currentCode =
-    activeFile === 'manifest' ? MANIFEST_XML : activeFile === 'inspector' ? INSPECTOR_KT : USB_HOST_KT;
+    activeFile === 'manifest'
+      ? MANIFEST_XML
+      : activeFile === 'inspector'
+        ? INSPECTOR_KT
+        : activeFile === 'usb'
+          ? USB_HOST_KT
+          : ROOT_ACCESS_KT;
   const currentFilename =
     activeFile === 'manifest'
       ? 'AndroidManifest.xml'
       : activeFile === 'inspector'
         ? 'DeviceInspector.kt'
-        : 'UsbMountManager.kt';
+        : activeFile === 'usb'
+          ? 'UsbMountManager.kt'
+          : 'RootAccess.kt';
 
   return (
     <div className="space-y-8">
@@ -135,7 +205,7 @@ export function ApkScaffoldView() {
       </div>
 
       {/* Capabilities Reality Check */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-stretch">
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
         <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-2">
           <div className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
             Supported inside an APK
@@ -171,6 +241,20 @@ export function ApkScaffoldView() {
             Android security hardware prevents any phone from unlocking its own bootloader from userspace. Flashing requires a second host (PC with platform-tools, Odin, or OTG fastboot host).
           </p>
         </div>
+
+        <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-2">
+          <div className="text-xs font-semibold text-violet-700 dark:text-violet-400">
+            Existing Root Manager Only
+          </div>
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+            Explicit Root Approval
+          </h2>
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            Checks common locations for an existing executable <code className="font-mono">su</code>.
+            A user-triggered request asks the installed root manager to approve this app; nothing is
+            bundled, installed, or run automatically.
+          </p>
+        </div>
       </div>
 
       {/* Kotlin Scaffold Viewer */}
@@ -180,6 +264,7 @@ export function ApkScaffoldView() {
             {[
               { id: 'inspector' as const, label: 'DeviceInspector.kt' },
               { id: 'usb' as const, label: 'UsbMountManager.kt' },
+              { id: 'root' as const, label: 'RootAccess.kt' },
               { id: 'manifest' as const, label: 'AndroidManifest.xml' },
             ].map((tab) => (
               <button
@@ -208,7 +293,7 @@ export function ApkScaffoldView() {
       <div className="flex items-start gap-2.5 p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-sm text-slate-600 dark:text-slate-400">
         <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
         <p className="leading-relaxed">
-          To build the APK: create a new <strong>Empty Activity (Kotlin / Jetpack Compose)</strong> project in Android Studio, add these three files, connect your analyzer UI (or embed this web app’s build inside a local WebView with a <code className="font-mono text-xs">@JavascriptInterface</code> bridge returning <code className="font-mono text-xs">RealDeviceProfile</code> JSON), and run <strong>Build → Build APK(s)</strong>.
+          Invoke <code className="font-mono text-xs">RootAccess.requestApproval</code> only from an explicit user action. The manager controls approval; the sample only checks the approved process identity and does not perform privileged changes. To build the APK: create a new <strong>Empty Activity (Kotlin / Jetpack Compose)</strong> project in Android Studio, add these files, connect your analyzer UI (or embed this web app’s build inside a local WebView with a <code className="font-mono text-xs">@JavascriptInterface</code> bridge returning <code className="font-mono text-xs">RealDeviceProfile</code> JSON), and run <strong>Build → Build APK(s)</strong>.
         </p>
       </div>
     </div>
