@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, Menu, Usb } from 'lucide-react';
+import { Download, Menu, Smartphone, Usb } from 'lucide-react';
 import { ApkScaffoldView } from './components/ApkScaffoldView';
 import { BootloaderView } from './components/BootloaderView';
 import { ChecklistView } from './components/ChecklistView';
@@ -15,6 +15,11 @@ import { mountAndroidViaWebUsb } from './utils/webusb';
 const STORAGE_DEVICES_KEY = 'mountmaster.savedDevices.v1';
 const STORAGE_CHECKLIST_KEY = 'mountmaster.checklists.v1';
 const STORAGE_THEME_KEY = 'mountmaster.theme.v1';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
+}
 
 const SECTION_LABELS: Record<NavSection, string> = {
   connect: 'Connect & Inspect',
@@ -51,6 +56,8 @@ export default function App() {
   const [lastUsbInfo, setLastUsbInfo] = useState<UsbConnectionInfo | undefined>(undefined);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [headerMessage, setHeaderMessage] = useState<string | null>(null);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+  const [isInstalled, setIsInstalled] = useState(false);
 
   const [isDark, setIsDark] = useState<boolean>(() => {
     const saved = localStorage.getItem(STORAGE_THEME_KEY);
@@ -69,6 +76,29 @@ export default function App() {
       localStorage.setItem(STORAGE_THEME_KEY, 'light');
     }
   }, [isDark]);
+
+  useEffect(() => {
+    const handleBeforeInstallPrompt = (event: Event) => {
+      event.preventDefault();
+      setInstallPrompt(event as BeforeInstallPromptEvent);
+    };
+    const handleAppInstalled = () => {
+      setIsInstalled(true);
+      setInstallPrompt(null);
+    };
+
+    const isStandalone =
+      window.matchMedia('(display-mode: standalone)').matches ||
+      (navigator as Navigator & { standalone?: boolean }).standalone === true;
+    setIsInstalled(isStandalone);
+    window.addEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+    window.addEventListener('appinstalled', handleAppInstalled);
+
+    return () => {
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -101,6 +131,24 @@ export default function App() {
     window.setTimeout(() => {
       setHeaderMessage((prev) => (prev === msg ? null : prev));
     }, 3600);
+  };
+
+  const handleInstallApp = async () => {
+    if (!installPrompt) {
+      showToast('Use your browser menu to choose “Install app” or “Add to Home Screen”.');
+      return;
+    }
+
+    try {
+      await installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
+      if (outcome === 'accepted') setIsInstalled(true);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to open the install prompt.';
+      showToast(msg);
+    } finally {
+      setInstallPrompt(null);
+    }
   };
 
   const handleAnalyzeDevice = (device: DeviceSpec) => {
@@ -267,6 +315,17 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            {!isInstalled && (
+              <button
+                type="button"
+                onClick={handleInstallApp}
+                aria-label="Install MountMaster or add it to the home screen"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Install app</span>
+              </button>
+            )}
             {activeDevice && analysis && (
               <button
                 type="button"
